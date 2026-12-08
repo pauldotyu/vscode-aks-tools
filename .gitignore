@@ -7,3 +7,8 @@ vsix
 .DS_Store
 planning/
 bin/
+scripts/vsix-fixture/terraform/.terraform/
+scripts/vsix-fixture/terraform/*.tfstate*
+scripts/vsix-fixture/terraform/*.tfplan
+scripts/vsix-fixture/terraform/*.tfvars
+scripts/vsix-fixture/terraform/outputs.json

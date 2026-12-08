@@ -25,6 +25,125 @@ These can all be run from the command line in the root of the repository (with `
 - `test:scripts`: runs the unit tests for the `scripts/` tooling. Plain node and mocha, so no compile step.
 - `test:fuzz`: runs the fuzzing test suite.
 
+### Testing a supplied VSIX (prototype)
+
+`npm run test:vsix` tests the supplied artifact, not the source checkout. It runs on
+Node.js 22 on Linux, macOS and Windows; the same commands work in Bash and PowerShell.
+Restore the root dependencies first with `npm ci --legacy-peer-deps`. Neither a
+source build nor the webview development dependencies are required for this runner.
+
+Only test VSIX files you trust. Extension activation executes code with your user
+permissions: an isolated VS Code profile is **not** a security sandbox.
+
+```sh
+# Inspect packaged entry point, webview assets and declared agent/skill files.
+# No VS Code download, extension execution or Azure access.
+npm run test:vsix -- --vsix /path/to/candidate.vsix --inspect-only
+
+# Install the exact VSIX in a fresh profile, activate it, and verify command handlers.
+npm run test:vsix -- --vsix /path/to/candidate.vsix
+```
+
+The default VS Code version is `1.130.0`, matching the source test runner. Override
+with `--vscode-version <version>` when testing another supported version. Installation
+requires network access to VS Code downloads and the Marketplace for dependencies.
+Alternatively, `--vscode-executable <path>` uses an existing desktop VS Code binary
+(not its `bin/code` launcher) and bypasses downloading/version selection; the actual
+version is still recorded in the host report.
+On a headless Linux machine, prefix the smoke command with `xvfb-run -a`; guided
+testing needs an interactive desktop.
+
+Each invocation creates `.vscode-test/vsix-results/run-*` with a snapshot of the
+candidate, its SHA-256, JSON report, and a candidate-specific command checklist.
+Smoke runs also retain installation/VS Code logs, the extension-host report with
+actual VS Code and extension versions, and the isolated profile.
+
+These are **smoke checks**, not functional coverage: command handlers are inspected
+but never executed. Webview asset presence does not establish that the UI renders.
+
+#### Provision disposable Azure infrastructure
+
+The fixture in `scripts/vsix-fixture/terraform` creates a resource group, one-node
+AKS cluster, and optionally a Basic ACR with an AcrPull role assignment. It uses
+public endpoints and default local AKS authentication for a simple test setup;
+it is not a production or AKS Automatic baseline. Adapt it to your organization's
+networking, identity and policy requirements. ACR creation requires role-assignment
+permissions in addition to resource creation permissions.
+
+**These resources incur costs.** Provisioning and teardown are deliberately manual.
+Authenticate with `az login`, select an approved test subscription and set these
+environment variables (PowerShell uses `$env:TF_VAR_name = "..."`):
+
+```sh
+export TF_VAR_subscription_id="<test-subscription-uuid>"
+export TF_VAR_name="<unique-lowercase-alphanumeric-prefix>"
+export TF_VAR_location="eastus"
+
+terraform -chdir=scripts/vsix-fixture/terraform init
+terraform -chdir=scripts/vsix-fixture/terraform plan -out=fixture.tfplan
+# Review the plan before applying.
+terraform -chdir=scripts/vsix-fixture/terraform apply fixture.tfplan
+terraform -chdir=scripts/vsix-fixture/terraform output -json > scripts/vsix-fixture/terraform/outputs.json
+```
+
+Use `TF_VAR_create_acr=false` to omit the registry, or `TF_VAR_vm_size` for a size
+available in your subscription/region. Protect Terraform state and plan files:
+the AKS provider state can contain cluster credentials. Do not commit them.
+In Windows PowerShell 5.1, save the outputs with UTF-8 rather than its default
+UTF-16 redirection; PowerShell 7 and Bash use UTF-8.
+
+#### Run the guided end-to-end scenarios
+
+```sh
+npm run test:vsix -- --vsix /path/to/candidate.vsix --guided --terraform-outputs scripts/vsix-fixture/terraform/outputs.json
+```
+
+The runner reads the Terraform outputs, performs read-only subscription/AKS/ACR
+preflight queries, runs the packaged-extension smoke checks, then opens VS Code
+with the installed candidate, a dependency-free Node HTTP app, and `ACCEPTANCE.md`.
+It does not run Terraform, sign in, build/push images, execute kubectl, or deploy.
+The opened window inherits a run-specific `KUBECONFIG`; verify that the extension
+and tools respect it before modifying credentials or resources. Azure/GitHub
+credentials and OS keychains are not isolated.
+
+The guide covers connection through the extension, `cluster-info`, `get nodes`,
+`get namespaces`, cluster properties, Dockerfile/manifests/workflow generation,
+deployment/health checking, and cancellation/error handling. Use the extension
+for these actions, not equivalent commands outside it. Generation depending on
+GitHub or Copilot may require additional extensions, permissions and a disposable
+GitHub repository; record those versions and prerequisites in your evidence.
+
+Edit the run's `manual-results.json`: each scenario has steps, expected results,
+`status`, `evidence` and `notes`. Statuses are `not_run`, `passed`, `failed`,
+`blocked` and `skipped`. A pass requires evidence; screenshots are captured manually.
+Summarize the results from this repository:
+
+```sh
+npm run test:vsix -- --report .vscode-test/vsix-results/run-<id>
+```
+
+Exit codes are **0** for passed, **1** for failed and **2** for manual testing pending
+(including the initial guided launch). Skipped or blocked scenarios never count
+as passes. The ten initial guided scenarios are not full extension coverage; use
+the generated command checklist to expand coverage. Upgrade testing, UI automation,
+and automatic screenshots are not included in this prototype.
+
+#### Clean up
+
+Close the test VS Code window. Remove any GitHub repositories, credentials,
+federated identities or other resources created outside Terraform, then destroy
+the fixture using the same Terraform directory, state and variable values:
+
+```sh
+terraform -chdir=scripts/vsix-fixture/terraform plan -destroy -out=destroy.tfplan
+# Review before applying.
+terraform -chdir=scripts/vsix-fixture/terraform apply destroy.tfplan
+```
+
+Confirm deletion in Azure. Preserve needed evidence, then delete only the specific
+run directory you no longer need; it retains a VSIX copy, profile, logs and workspace.
+Review logs for sensitive information before sharing.
+
 ### Running external tools safely
 
 Treat values from kubeconfig files, cluster resources, workspaces, webviews, and
